@@ -72,6 +72,15 @@ def patch_html(raw, source, target, outdir):
     for tag in soup.find_all('img'):
         src = str(tag.get('src', ''))
         key = asset_id(src)
+        # SingleFile may already have embedded the image. Match the user's
+        # supplied replacement against the original image metadata as well.
+        wrapper = tag.find_parent(attrs={'data-image-info': True})
+        if not key and wrapper:
+            try:
+                info = json.loads(wrapper['data-image-info']).get('imageData', {})
+                key = asset_id(info.get('url', '')) or info.get('uri')
+            except (ValueError, TypeError):
+                pass
         if key in known and (ROOT / 'assets' / known[key]).is_file():
             dest = outdir / 'assets' / 'provided' / known[key]
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -96,7 +105,7 @@ def capture_static(route, target, outdir, cli):
         raise RuntimeError('SingleFile did not produce a usable capture')
     content = raw.read_text(encoding='utf-8-sig')
     parsed = BeautifulSoup(content, 'html.parser')
-    if not parsed.find('h1') or 'Copywriter' not in (parsed.title.get_text() if parsed.title else ''):
+    if not parsed.find('main') or not parsed.title or not parsed.title.get_text().strip():
         raise RuntimeError(f'Unexpected captured page title; inspect {raw}')
     patched = patch_html(content, url, target, outdir)
     dest.write_text(patched, encoding='utf-8')
@@ -147,7 +156,7 @@ def diff_images(original, candidate, out):
 
 
 def run():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__, epilog='Use update_site.py for staged, cleaned website refreshes; this script also provides the visual comparison report.')
     parser.add_argument('--compare-only',action='store_true',help='Do not capture new HTML; compare the current repo and any faithful pages already created.')
     parser.add_argument('--single-file',help='Path to single-file executable if not on PATH')
     parser.add_argument('--chromium', help='Optional path to Chromium/Chrome for screenshot comparisons')
@@ -156,7 +165,10 @@ def run():
     cli=args.single_file or shutil.which('single-file') or shutil.which('single-file.cmd') or shutil.which('single-file.exe')
     if not args.compare_only and not cli: parser.error('SingleFile CLI missing. Install it first or supply --single-file PATH; --compare-only needs no SingleFile.')
     outdir=ROOT/'faithful'; report=ROOT/'fidelity-report'; report.mkdir(exist_ok=True)
-    pages={k:v for k,v in PAGES.items() if not args.page or v==args.page}
+    route_map = dict(PAGES)
+    if args.compare_only and (outdir/'routes.json').is_file():
+        route_map.update(json.loads((outdir/'routes.json').read_text(encoding='utf-8')))
+    pages={k:v for k,v in route_map.items() if not args.page or v==args.page}
     errors=[]; rows=[]; missing=[]; details_all={}
     server=ThreadingHTTPServer(('127.0.0.1',0),partial(QuietHandler,directory=str(ROOT)))
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -171,7 +183,8 @@ def run():
                     except Exception as e: errors.append(f'{target} capture: {e}'); print(errors[-1],flush=True)
                 for width,height in SIZES:
                     name=target.replace('/','-').replace('.html','')+f'-{width}'
-                    urls={'original':BASE+route,'current':local+target}
+                    urls={'original':BASE+route}
+                    if (ROOT/target).is_file(): urls['current']=local+target
                     if (outdir/target).is_file(): urls['faithful']=local+'faithful/'+target
                     images={}; info={}
                     for kind,url in urls.items():
