@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -107,7 +108,11 @@ def replace_site(staged, backup):
     try:
         staged.rename(SITE)
     except BaseException:
-        if had_site: backup.rename(SITE)
+        if had_site:
+            try:
+                backup.rename(SITE)
+            except OSError:
+                print(f"Restore the previous site manually from {backup}", flush=True)
         raise
 
 
@@ -139,7 +144,12 @@ def main():
         # Test the staged output before touching the current website.
         from check_site import check
         check(staged)
-        replace_site(staged, temp / "previous")
+        # Keep the backup outside the temporary directory until replacement
+        # succeeds, so even a failed rollback cannot delete the old site.
+        backup = ROOT / (".portfolio-previous-" + uuid.uuid4().hex)
+        replace_site(staged, backup)
+        if backup.exists():
+            shutil.rmtree(backup)
     print("Updated faithful/. Review locally before publishing.")
     if args.publish:
         subprocess.run(["git", "add", "--", "faithful"], cwd=ROOT, check=True)
